@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "PixelBar 歌词",
+  "version": "1.3.1",
+  "description": "把 MoeKoe Music 的歌词实时推送到漫步者花再 Halo PixelBar 像素屏，支持原文+翻译双行",
+  "moekoe": true,
+  "plugin_id": "moekoe-pixelbar-lyrics",
+  "minversion": "1.7.2",
+  "author": "ncbldl0",
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "moekoe_permissions": [
+    "moekoe:nativeHost",
+    "moekoe:apiMode"
+  ],
+  "moekoe_native_hosts": [
+    {
+      "id": "pixelbar",
+      "auto_start": true,
+      "platforms": {
+        "win32": {
+          "path": "bin/win32/PixelBarHost.exe",
+          "args": []
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+build/
+tmp/
+dist/
+_old/
+repo/
+*.zip
+csc.exe
+cscui.dll
+*.bat.bak

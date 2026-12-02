@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>PixelBar 歌词</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="logo">♪</span>
+      <div>
+        <h1>PixelBar 歌词</h1>
+        <p class="sub">漫步者花再 · 像素屏歌词推送</p>
+      </div>
+    </div>
+    <button id="btn-reconnect" class="ghost" title="重新连接音箱和接口">重连</button>
+  </header>
+
+  <section class="status">
+    <div class="row"><span>本地程序</span><b id="st-host">—</b></div>
+    <div class="row"><span>音箱</span><b id="st-device">—</b></div>
+    <div class="row"><span>MoeKoe 接口</span><b id="st-ws">—</b></div>
+    <div class="row"><span>当前歌词</span><b id="st-line">—</b></div>
+    <div class="row"><span>控制口</span><b id="st-port">—</b></div>
+  </section>
+
+  <p id="hint" class="hint"></p>
+
+  <section class="card">
+    <label class="switch">
+      <input type="checkbox" id="enabled">
+      <span>启用歌词推送</span>
+    </label>
+
+    <div class="field">
+      <label for="color">屏幕颜色</label>
+      <div class="inline">
+        <input type="color" id="color" value="#00c8ff">
+        <input type="text" id="color-hex" maxlength="7" spellcheck="false">
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="animation">动画效果</label>
+      <select id="animation">
+        <option value="-1">跟随音箱原来的设置</option>
+        <option value="0">0 · 静态</option>
+        <option value="1">1 · 呼吸</option>
+        <option value="2">2 · 波浪</option>
+        <option value="3">3 · 跑马</option>
+        <option value="4">4 · 弹跳</option>
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="dual">第二行</label>
+      <select id="dual">
+        <option value="0">关闭（单行）</option>
+        <option value="1">外语原文 + 中文翻译</option>
+        <option value="2">当前一行 + 下一行</option>
+        <option value="3">自动（优先使用翻译，无翻译时使用下一行）</option>
+      </select>
+      <p class="tip">设备歌词区为单行显示，第二行内容需通过分隔符与当前行合并后发送。若屏幕出现方块或仅显示一行，说明固件不支持换行符，请改用其它分隔样式。</p>
+    </div>
+
+    <div class="field">
+      <label for="dualSep">两行之间的分隔</label>
+      <select id="dualSep">
+        <option value="\n">换行符（实验性）</option>
+        <option value=" / ">斜杠（ / ）</option>
+        <option value=" · ">间隔点（ · ）</option>
+        <option value=" - ">短横线（ - ）</option>
+        <option value=" | ">竖线（ | ）</option>
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="offset">时间偏移</label>
+      <div class="inline">
+        <button class="step" data-delta="-100">−0.1s</button>
+        <input type="number" id="offset" step="50" min="-3000" max="3000">
+        <button class="step" data-delta="100">+0.1s</button>
+      </div>
+      <p class="tip">歌词早于声音时增大该数值，晚于声音时减小。</p>
+    </div>
+
+    <div class="field">
+      <label for="maxChars">每行最多字数</label>
+      <input type="number" id="maxChars" min="0" max="60" step="1">
+      <p class="tip">0 表示不限制；屏幕较窄时建议设为 10–16。</p>
+    </div>
+
+    <div class="field">
+      <label for="prefix">歌词前缀</label>
+      <input type="text" id="prefix" maxlength="4" placeholder="不需要时留空">
+    </div>
+
+    <div class="field">
+      <label for="idleText">无歌词时显示</label>
+      <input type="text" id="idleText" maxlength="16" placeholder="留空则不显示">
+    </div>
+
+    <label class="switch">
+      <input type="checkbox" id="showTitle">
+      <span>换歌时先显示歌名</span>
+    </label>
+
+    <div class="field">
+      <label for="titleMs">歌名停留</label>
+      <input type="number" id="titleMs" min="800" max="15000" step="500">
+      <p class="tip">单位毫秒。歌名显示结束后开始滚动歌词。</p>
+    </div>
+  </section>
+
+  <section class="actions">
+    <button id="btn-save" class="primary">保存设置</button>
+    <button id="btn-test">推一行测试歌词</button>
+    <button id="btn-query">回读屏幕状态</button>
+    <button id="btn-diagnose">一键自检</button>
+  </section>
+
+  <section id="test-box" class="card" hidden>
+    <div class="field">
+      <label for="test-text">要推到屏幕上的文字</label>
+      <input type="text" id="test-text" maxlength="40" value="PixelBar 测试">
+    </div>
+    <button id="btn-test-send" class="primary">推送</button>
+  </section>
+
+  <section id="diag" class="card" hidden>
+    <label class="diag-title">自检结果</label>
+    <ul id="diag-list" class="diag-list"></ul>
+  </section>
+
+  <section class="card">
+    <label class="diag-title">更新插件</label>
+    <p class="tip">不用先关 MoeKoe。选一个新的插件包，本地程序会自己退出、把文件换掉，再把 MoeKoe 重新打开。整个过程窗口会闪一下，属于正常。</p>
+    <div class="field">
+      <input type="file" id="update-file" accept=".zip">
+    </div>
+    <button id="btn-update" class="primary">装这个包</button>
+    <p class="tip" id="update-note"></p>
+  </section>
+
+  <pre id="log" class="log"></pre>
+
+  <footer>
+    <p>全部设置在此页完成，保存后立即生效。使用过程中请保持音箱通过 USB 连接，并关闭可能占用设备的其它歌词程序（如 EDIFIER TempoHub）。</p>
+  </footer>
+
+  <script src="popup.js"></script>
+</body>
+</html>
