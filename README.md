@@ -34,7 +34,7 @@ MoeKoe 的 API 接口、以及插件的本地程序权限。
 MoeKoe 自己就支持装 zip 插件：
 
 1. 打开 MoeKoe Music → **设置 → 插件** → **安装**（选择 zip 文件）。
-2. 选 `moekoe-pixelbar-lyrics-v1.2.0.zip`。
+2. 选最新那个 `moekoe-pixelbar-lyrics-v1.3.x.zip`（仓库 Releases 或 GitHub 源码包都行，见方式 C）。
 3. 装完刷一下插件列表。
 
 zip 里第一层就是 `moekoe-pixelbar-lyrics/`，第二层是 `manifest.json`——
@@ -43,7 +43,23 @@ MoeKoe 的 `installPluginFromZip` 只认这种结构（`folder/manifest.json`，
 （PowerShell 的 `Compress-Archive` 就是反斜杠，别用它打这个包；仓库里的 `pack.js` 是手写的 store 模式打包，条目名全是正斜杠。）
 
 这个 zip 是**真的走安装入口装过一遍**验证的：在 MoeKoe 里调 `installPluginFromZip` 返回
-`{"success":true,"message":"插件安装成功"}`，9 个条目全部落地，本地组件随后被自动拉起，版本 1.2.0。
+`{"success":true,"message":"插件安装成功"}`，全部条目落地，本地组件随后被自动拉起。
+
+### 方式 C：从 GitHub 仓库装（和插件市场同源）
+
+插件市场的「非编译型」条目锁的是仓库某个 commit，下载地址就是 GitHub 的源码 zip，
+所以仓库 zip 能不能直接装，等价于**上架后别人能不能装**。这一条实测过：
+
+1. 打开 https://github.com/ncbldl0/moekoe-pixelbar-lyrics → **Code → Download ZIP**（或下 Releases 里的包）。
+2. 不用解压、不用改结构，设置页 **安装** 时直接选这个 zip。
+3. 空机器（插件目录里没有旧版）上装成功，返回 `{"success":true}`，本地组件随即被拉起，版本 1.3.1。
+
+GitHub 生成的 zip 顶层是 `moekoe-pixelbar-lyrics-main/`，MoeKoe 会自动去掉 `-main`，
+落到 `extensions\moekoe-pixelbar-lyrics`；包里带的 `src/`、`build.bat` 不影响运行，只是源码。
+
+**已经装过旧版再装 zip**：旧版的 `PixelBarHost.exe` 还在跑，Windows 不允许删运行中的 exe，
+会报 `EPERM ... moekoe-pixelbar-lyrics`。这不是包坏了——用设置页的 **更新插件**（1.3.1 起支持自动换自己），
+或者托盘退出 MoeKoe、手动删掉插件文件夹、重开再装。
 
 ### 方式 B：手动放文件夹
 
@@ -282,7 +298,7 @@ the plugin's native-host permission.
 MoeKoe can install a zipped plugin by itself:
 
 1. Open MoeKoe Music → **Settings → Plugins** → **Install** and pick the zip file.
-2. Choose `moekoe-pixelbar-lyrics-v1.2.1.zip`.
+2. Choose the newest `moekoe-pixelbar-lyrics-v1.3.x.zip` (a Release asset, or the GitHub source archive — see Option C).
 3. Refresh the plugin list after it finishes.
 
 The archive has `moekoe-pixelbar-lyrics/` as its first level and `manifest.json` as the
@@ -294,8 +310,30 @@ in the repository is a hand-written store-mode writer whose entry names are alwa
 slashes.)
 
 This zip really was installed through that entry point during development: it returned
-`{"success":true,"message":"插件安装成功"}`, all entries landed, the native component was
-started automatically and reported version 1.2.1.
+`{"success":true,"message":"插件安装成功"}`, all entries landed and the native component was
+started automatically.
+
+### Option C — install straight from the GitHub repository
+
+A "no build needed" listing in the plugin market pins one commit of the repository and its
+download URL is the GitHub source archive, so whether the repository zip installs cleanly is
+exactly what other people will experience. Tested:
+
+1. https://github.com/ncbldl0/moekoe-pixelbar-lyrics → **Code → Download ZIP**
+   (or grab a Release asset).
+2. Do not unzip, do not reshape it — pick that zip in **Settings → Plugins → Install**.
+3. On a clean plugin directory (no previous version installed) it returns `{"success":true}`,
+   the native component is launched, and it reports version 1.3.1.
+
+GitHub's archive puts everything under `moekoe-pixelbar-lyrics-main/`; MoeKoe strips the `-main`
+suffix and installs into `extensions\moekoe-pixelbar-lyrics`. The `src/`, `build.bat` and
+`pack.js` files travel along but are only source, not runtime.
+
+**Installing this zip over a running older version** fails with
+`EPERM ... moekoe-pixelbar-lyrics`: Windows will not delete a running exe, so the old
+`PixelBarHost.exe` keeps the folder locked. That is not a broken package — use **Update plugin**
+in the plugin's settings page (1.3.1 replaces itself), or quit MoeKoe from the tray, delete the
+plugin folder, reopen and install.
 
 ### Option B — copy the folder
 
