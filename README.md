@@ -95,11 +95,8 @@ USB 线连电脑，同时把 EDIFIER TempoHub 退掉——音箱同一时间只�
 
 万一失败，旧版本会留在原地，日志在 `%TEMP%\moekoe-pixelbar-update\update.log`。
 
-1.2.1 及更早的版本没有这个入口，那一跳只能手动：托盘退出 MoeKoe，删掉
-`extensions\moekoe-pixelbar-lyrics` 整个文件夹，重开再装一次。之后就不用了。
-
-手动装新版时如果报 `EPERM ... moekoe-pixelbar-lyrics`，是因为旧的小程序还在跑，
-Windows 不许删运行中的 exe。退出 MoeKoe 再装就好。
+手动装 zip 覆盖旧版时如果报 `EPERM ... moekoe-pixelbar-lyrics`，说明旧的小程序还在跑，
+Windows 不许删运行中的 exe。退出 MoeKoe 再装一次就行。
 
 ## 出问题
 
