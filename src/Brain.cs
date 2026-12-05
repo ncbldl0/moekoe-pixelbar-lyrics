@@ -17,7 +17,7 @@ namespace PixelBarHost
 {
     internal static partial class Program
     {
-        public const string HostVersion = "1.3.1";
+        public const string HostVersion = "1.4.1";
 
         // 设备 E7 报的包长上限（payload 里第 3 字节），默认 50 字节，发文字时按它分片
         internal static volatile int textPacketMax = 50;
@@ -30,7 +30,10 @@ namespace PixelBarHost
                 if (r == null || r.Length < 3) return;
                 int pkt = r[2];
                 if (pkt >= 8 && pkt <= 55) textPacketMax = pkt;
-                Log("屏幕文本限制：单包 " + r[2] + " 字节" + (r.Length > 1 ? "，最多 " + r[1] + " 字" : ""));
+                // 第 2 字节是设备能显示的字数上限（常见 16）。超过它设备可能整包丢掉，
+                // 所以后面推送时拿它当硬上限。
+                if (r[1] >= 4 && r[1] <= 64) PixelBar.textMaxChars = r[1];
+                Log("屏幕文本限制：单包 " + r[2] + " 字节，最多 " + r[1] + " 字");
             }
             catch (Exception ex) { Log("读文字限制失败：" + ex.Message); }
         }
@@ -43,6 +46,7 @@ namespace PixelBarHost
             public static bool Enabled = true;
             public static int R = 0, G = 200, B = 255;
             public static int Animation = -1;
+            public static int Source = 0;            // 0 = 自定义文字 0x00（兼容最好）/ 1 = 原生歌词 0x0E
             public static int OffsetMs = 0;
             public static int MaxChars = 0;
             public static int Dual = 0;              // 0 关 / 1 原文+翻译 / 2 当前+下一行 / 3 智能
@@ -92,6 +96,7 @@ namespace PixelBarHost
                 {
                     Enabled = Json.Bool(d, "enabled", Enabled);
                     Animation = Json.Int(d, "animation", Animation);
+                    Source = Clamp(Json.Int(d, "source", Source), 0, 1);
                     OffsetMs = Clamp(Json.Int(d, "offsetMs", Json.Int(d, "offset", OffsetMs)), -5000, 5000);
                     MaxChars = Clamp(Json.Int(d, "maxChars", MaxChars), 0, 60);
                     Dual = Clamp(Json.Int(d, "dual", Json.Int(d, "dualMode", Dual)), 0, 3);
@@ -133,6 +138,7 @@ namespace PixelBarHost
                     sb.Append("{\"enabled\":").Append(Enabled ? "true" : "false");
                     sb.Append(",\"color\":{\"r\":").Append(R).Append(",\"g\":").Append(G).Append(",\"b\":").Append(B).Append("}");
                     sb.Append(",\"animation\":").Append(Animation);
+                    sb.Append(",\"source\":").Append(Source);
                     sb.Append(",\"offsetMs\":").Append(OffsetMs);
                     sb.Append(",\"maxChars\":").Append(MaxChars);
                     sb.Append(",\"dual\":").Append(Dual);
@@ -167,6 +173,7 @@ namespace PixelBarHost
                     tlDualSep = NormalizeSep(DualSep);
                     tlPrefix = Prefix == null ? "" : Prefix;
                     tlIdle = IdleText == null ? "" : IdleText;
+                    tlSource = (byte)(Source == 1 ? 0x0E : 0x00);
                     tlLastIndex = -2;
                     tlLastPushed = "\u0000";
                     LogLines = true;
@@ -315,24 +322,85 @@ namespace PixelBarHost
             return hit;
         }
 
+        // ---------------- 接口地址候选 ----------------
+        // MoeKoe 的 wsPath 会被「设置 → 接口」保存时改写（'/' 和 '/moekoe' 两种都见过），
+        // 而早期版本只认配置文件里那一个 —— 一旦被改回 '/moekoe'，别的路径就再也连不上。
+        // 这里把配置值 + 两个常见路径都排进候选，连不上就换下一个。
+        static readonly List<string> epList = new List<string>();
+        static int epCursor = 0;
+
+        static void AddEp(string port, string path)
+        {
+            string key = port + "|" + (path == null ? "" : path);
+            if (!epList.Contains(key)) epList.Add(key);
+        }
+
+        static void EnsureEndpoints()
+        {
+            lock (epList)
+            {
+                if (epList.Count > 0) return;
+                string cfgPath = MoeKoeConfigPath();
+                if (cfgPath != null)
+                {
+                    try
+                    {
+                        var root = Json.AsObj(Json.Parse(File.ReadAllText(cfgPath, Encoding.UTF8)));
+                        int p = 0;
+                        string pth = "";
+                        if (root != null && FindApiEndpoint(root, "", ref p, ref pth) && p > 0)
+                        {
+                            AddEp(p.ToString(CultureInfo.InvariantCulture), pth.Length > 0 ? pth : "/");
+                        }
+                    }
+                    catch (Exception ex) { Log("读 MoeKoe 配置失败：" + ex.Message); }
+                }
+                AddEp("6520", "/");
+                AddEp("6520", "/moekoe");
+                AddEp("6520", "");
+            }
+        }
+
         static void ResolveEndpoint(out int port, out string path)
         {
+            EnsureEndpoints();
             port = 6520;
             path = "/moekoe";
-            string cfgPath = MoeKoeConfigPath();
-            if (cfgPath == null) return;
-            try
+            lock (epList)
             {
-                var root = Json.AsObj(Json.Parse(File.ReadAllText(cfgPath, Encoding.UTF8)));
-                int p = 0;
-                string pth = "";
-                if (root != null && FindApiEndpoint(root, "", ref p, ref pth))
-                {
-                    if (p > 0) port = p;
-                    if (pth.Length > 0) path = pth;
-                }
+                if (epCursor < 0 || epCursor >= epList.Count) epCursor = 0;
+                string[] parts = epList[epCursor].Split('|');
+                int p;
+                if (parts.Length > 0 && int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out p) && p > 0) port = p;
+                if (parts.Length > 1) path = parts[1];
             }
-            catch (Exception ex) { Log("读 MoeKoe 配置失败：" + ex.Message); }
+        }
+
+        static void NextEndpoint()
+        {
+            EnsureEndpoints();
+            lock (epList)
+            {
+                epCursor++;
+                if (epCursor >= epList.Count) epCursor = 0;
+            }
+        }
+
+        static string EndpointSummary()
+        {
+            EnsureEndpoints();
+            lock (epList)
+            {
+                var sb = new StringBuilder();
+                for (int i = 0; i < epList.Count; i++)
+                {
+                    if (i > 0) sb.Append(", ");
+                    if (i == epCursor) sb.Append("*");
+                    string[] parts = epList[i].Split('|');
+                    sb.Append("ws://127.0.0.1:").Append(parts[0]).Append(parts.Length > 1 ? parts[1] : "");
+                }
+                return sb.ToString();
+            }
         }
 
         // ===================== 极简 WebSocket 客户端 =====================
@@ -553,9 +621,11 @@ namespace PixelBarHost
                     if (!ws.Connect("127.0.0.1", port, path, 2500, out err))
                     {
                         wsState = "retry";
-                        wsErr = err;
+                        wsErr = err + "（" + url + "）";
                         ws.Dispose();
-                        Thread.Sleep(2000);
+                        Log("接口连不上：" + url + " —— " + err + "，换下一个地址");
+                        NextEndpoint();
+                        Thread.Sleep(600);
                         continue;
                     }
                     wsState = "open";
@@ -956,8 +1026,8 @@ namespace PixelBarHost
                                 if (dev.Open(out msg))
                                 {
                                     lastKeeperErr = "";
-                                    Log("音箱已连上：" + msg);
-                                    dev.Handshake(1500);
+                                    Log("音箱已连上：" + msg + (dev.Verified ? "" : "（没回握手，设备被别的程序占着？）"));
+                                    ProbeTextLimits();
                                     Cfg.ApplyLook();
                                     ResetTimelineCursor();
                                 }
@@ -1131,21 +1201,55 @@ namespace PixelBarHost
             {
                 string msg;
                 bool ok = dev.Open(out msg);
-                if (ok) { dev.Handshake(1500); ProbeTextLimits(); Cfg.ApplyLook(); ResetTimelineCursor(); }
+                if (ok) { ProbeTextLimits(); Cfg.ApplyLook(); ResetTimelineCursor(); }
                 return "{\"ok\":" + (ok ? "true" : "false") + ",\"message\":" + Json.Esc(msg) + "}";
             }
             if (url == "/test")
             {
                 string text = "PixelBar OK";
+                int src = tlSource;
                 try
                 {
                     var d = Json.AsObj(Json.Parse(body));
-                    if (d != null) text = Json.Str(d, "text", text);
+                    if (d != null)
+                    {
+                        text = Json.Str(d, "text", text);
+                        src = Json.Int(d, "source", src);
+                    }
                 }
                 catch { }
-                EnsureOpen();
-                int n = dev.SendText(tlSource, text, textPacketMax, 40);
-                return "{\"ok\":true,\"packets\":" + n + ",\"text\":" + Json.Esc(text) + "}";
+                int t0 = Environment.TickCount;
+                if (!dev.IsOpen)
+                {
+                    string omsg = "";
+                    bool opened = false;
+                    try { opened = dev.Open(out omsg); } catch (Exception ex) { omsg = ex.Message; }
+                    if (!opened)
+                        return "{\"ok\":false,\"error\":\"音箱没连上\",\"errorDetail\":" + Json.Esc(dev.LastError.Length > 0 ? dev.LastError : omsg) +
+                               ",\"elapsedMs\":" + (Environment.TickCount - t0) + "}";
+                    ProbeTextLimits();
+                    Cfg.ApplyLook();
+                    ResetTimelineCursor();
+                }
+                int tOpen = Environment.TickCount;
+                int sent = dev.SendText((byte)src, text, textPacketMax, 40);
+                int tSend = Environment.TickCount;
+                // 发完回读一次 E7：设备回了 text_byte_length，说明帧真被它吃下了，
+                // 屏还是不亮就是「显示层」的问题（源不对 / 被 TempoHub 抢 / 屏关着）。
+                byte[] back = null;
+                string backErr = "";
+                try { Thread.Sleep(150); back = dev.QueryText(); }
+                catch (Exception ex) { backErr = ex.Message; }
+                return "{\"ok\":true,\"packets\":" + sent +
+                       ",\"elapsedMs\":" + (Environment.TickCount - t0) +
+                       ",\"connectMs\":" + (tOpen - t0) +
+                       ",\"sendMs\":" + (tSend - tOpen) +
+                       ",\"source\":" + src +
+                       ",\"verified\":" + (dev.Verified ? "true" : "false") +
+                       ",\"text\":" + Json.Esc(text) +
+                       ",\"readback\":" + Json.Esc(back == null ? "" : Json.Hex(back)) +
+                       ",\"readbackError\":" + Json.Esc(backErr) +
+                       ",\"totalMs\":" + (Environment.TickCount - t0) + "}";
             }
             if (url == "/query")
             {
@@ -1236,10 +1340,15 @@ namespace PixelBarHost
             sb.Append(",\"api\":{\"state\":").Append(Json.Esc(wsState));
             sb.Append(",\"url\":").Append(Json.Esc("ws://127.0.0.1:" + port + path));
             sb.Append(",\"ageMs\":").Append(MsSince(wsLastMsgTicks));
-            sb.Append(",\"error\":").Append(Json.Esc(wsErr)).Append("}");
+            sb.Append(",\"error\":").Append(Json.Esc(wsErr));
+            sb.Append(",\"candidates\":").Append(Json.Esc(EndpointSummary())).Append("}");
 
             sb.Append(",\"device\":{\"connected\":").Append(dev.IsOpen ? "true" : "false");
+            sb.Append(",\"verified\":").Append(dev.Verified ? "true" : "false");
             sb.Append(",\"product\":").Append(Json.Esc(dev.Product));
+            sb.Append(",\"outLen\":").Append(dev.OutLen);
+            sb.Append(",\"textMax\":").Append(PixelBar.textMaxChars);
+            sb.Append(",\"source\":").Append(Cfg.Source);
             sb.Append(",\"error\":").Append(Json.Esc(dev.LastError)).Append("}");
 
             sb.Append(",\"lyrics\":{\"seen\":").Append(sawLyrics ? "true" : "false");
@@ -1264,7 +1373,9 @@ namespace PixelBarHost
             add("配置文件", cfgWritable, cfgWritable ? cfgPath : "配置目录不可写：" + cfgPath);
             add("MoeKoe 安装", mk != null, mk != null ? mk : "未找到 MoeKoe 的 config.json，可能未安装或安装位置不同");
             add("MoeKoe 接口", wsState == "open", wsState == "open" ? "已连上 " + wsUrl : "未连接（" + wsState + "）：" + wsErr + "；请在「设置 → 接口」将 API 模式设为「开」");
-            add("音箱", dev.IsOpen, dev.IsOpen ? (dev.Product.Length > 0 ? dev.Product : "已连接") : "未检测到设备：请连接 USB，并退出 TempoHub 等占用设备的程序");
+            add("音箱", dev.IsOpen && dev.Verified,
+                !dev.IsOpen ? "未检测到设备：请连接 USB，并退出 TempoHub 等占用设备的程序"
+                : (dev.Verified ? (dev.Product.Length > 0 ? dev.Product : "已连接") : "设备能打开但没回应握手（被 TempoHub / 其它歌词程序占用，或选错了 HID 通道）：" + dev.LastError));
             add("歌词数据", sawLyrics, sawLyrics ? songName + "（" + tlStarts.Length + " 行）" : "尚未收到歌词数据，请播放带歌词的歌曲");
             sb.Append("]}");
             return sb.ToString();
@@ -1288,6 +1399,7 @@ namespace PixelBarHost
             if (!Cfg.Enabled) return "disabled";
             if (wsState != "open") return "no-api";
             if (!dev.IsOpen) return "no-device";
+            if (!dev.Verified) return "unverified";
             if (tlStarts.Length == 0) return "no-lyrics";
             if (MsSince(wsLastMsgTicks) > 5000) return "idle";
             return "ok";
@@ -1301,8 +1413,12 @@ namespace PixelBarHost
             sb.Append(",\"httpPort\":").Append(httpPortActual);
             sb.Append(",\"hint\":").Append(Json.Esc(Hint()));
             sb.Append(",\"device\":{\"connected\":").Append(dev.IsOpen ? "true" : "false");
+            sb.Append(",\"verified\":").Append(dev.Verified ? "true" : "false");
             sb.Append(",\"product\":").Append(Json.Esc(dev.Product));
             sb.Append(",\"path\":").Append(Json.Esc(dev.Path));
+            sb.Append(",\"outLen\":").Append(dev.OutLen);
+            sb.Append(",\"textMax\":").Append(PixelBar.textMaxChars);
+            sb.Append(",\"source\":").Append(Cfg.Source);
             sb.Append(",\"error\":").Append(Json.Esc(dev.LastError)).Append("}");
             sb.Append(",\"ws\":{\"state\":").Append(Json.Esc(wsState));
             sb.Append(",\"url\":").Append(Json.Esc(wsUrl));

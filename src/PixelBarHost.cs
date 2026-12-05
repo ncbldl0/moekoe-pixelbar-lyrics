@@ -326,7 +326,8 @@ namespace PixelBarHost
 
         public const ushort EdifierVid = 0x2D99;
 
-        IntPtr h = IntPtr.Zero;
+        IntPtr h = IntPtr.Zero;          // 写句柄
+        IntPtr hRead = IntPtr.Zero;      // 读句柄（和写分开，见 OpenOne 的注释）
         Thread reader;
         volatile bool running;
         readonly object ioLock = new object();
@@ -343,6 +344,10 @@ namespace PixelBarHost
         public string Product = "";
         public string LastError = "";
         public bool IsOpen { get { return h != IntPtr.Zero; } }
+        public bool Verified = false;                 // 握手回过包，说明这条通道真的通
+        int writeFails = 0;
+        // 设备自报的单行字数上限（E7 回复第 2 字节），0 = 还不知道
+        internal static volatile int textMaxChars = 0;
 
         // ---------- 枚举 ----------
         public static List<DeviceInfo> Enumerate()
@@ -442,9 +447,13 @@ namespace PixelBarHost
         }
 
         // ---------- 打开 / 关闭 ----------
+        // 漫步者一串 HID 接口里只有一条吃协议帧（通常是 usage page 0xFF14 / usage 1）。
+        // 光看 CreateFile 成不成没用：灯效、音频控制接口也能打开，写进去毫无反应。
+        // 所以打开后必须让 0x65 回一次包才算选中；全都不回，退回第一条能打开的并标记未验证。
         public bool Open(out string message)
         {
             Close();
+            Verified = false;
             var candidates = Candidates();
             if (candidates.Count == 0)
             {
@@ -453,40 +462,89 @@ namespace PixelBarHost
                 return false;
             }
 
+            DeviceInfo fallback = null;
+            string openErr = "";
+            // 最多试 3 条通道：漫步者会挂一串 HID 接口，全试一遍要十秒，
+            // 用户点「测试」等不起。Score 已经把最像的排在前面了。
+            int tried = 0;
             foreach (var d in candidates)
             {
-                IntPtr handle = CreateFile(d.Path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                    IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
-                if (handle == new IntPtr(-1)) continue;
+                if (tried++ >= 3) break;
+                if (!OpenOne(d, out openErr)) continue;
 
-                h = handle;
-                OutLen = d.OutLen > 0 ? d.OutLen : 64;
-                InLen = d.InLen > 0 ? d.InLen : 64;
-                Path = d.Path;
-                VendorId = d.VendorId;
-                ProductId = d.ProductId;
-                UsagePage = d.UsagePage;
-                Usage = d.Usage;
-                Product = d.Product;
+                byte[] hello = null;
+                try { hello = Handshake(600); } catch { }
+                if (hello != null && hello.Length > 0)
+                {
+                    Verified = true;
+                    LastError = "";
+                    message = "已连接 " + Product + " (VID " + VendorId.ToString("X4") + " / PID " + ProductId.ToString("X4") + ")";
+                    return true;
+                }
 
-                running = true;
-                reader = new Thread(ReadLoop);
-                reader.IsBackground = true;
-                reader.Start();
+                LastError = "通道能打开但设备没有回应（0x65）：多半被 TempoHub 或其它歌词程序占着";
+                if (fallback == null) fallback = d;
+                Close();
+            }
 
-                message = "已连接 " + Product + " (VID " + VendorId.ToString("X4") + " / PID " + ProductId.ToString("X4") + ")";
-                LastError = "";
+            if (fallback != null && OpenOne(fallback, out openErr))
+            {
+                Verified = false;
+                message = "已连上 " + Product + "，但设备没回应握手。若屏幕没反应，关掉 TempoHub / 其它歌词程序后点「重新连接」。";
                 return true;
             }
 
-            message = "已找到漫步者设备，但无法打开通道（可能被 TempoHub 或其它歌词程序占用）。请关闭占用程序后重试。";
+            message = openErr.Length > 0 ? openErr
+                : "已找到漫步者设备，但无法打开通道（可能被 TempoHub 或其它歌词程序占用）。请关闭占用程序后重试。";
             LastError = message;
             return false;
+        }
+
+        bool OpenOne(DeviceInfo d, out string message)
+        {
+            message = "";
+            IntPtr handle = CreateFile(d.Path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+            if (handle == new IntPtr(-1))
+            {
+                message = "打不开 " + d.Path + "（错误码 " + Marshal.GetLastWin32Error() + "）";
+                return false;
+            }
+
+            h = handle;
+
+            // Windows 在「同步」句柄上把 I/O 串行化：读线程一挂在 ReadFile 上（设备没数据时
+            // 一挂就是几十秒），同一个句柄的 WriteFile 就得排队 —— 表现就是「点了测试没反应，
+            // 过一会儿字才冒出来」。所以读单独开一个句柄，写永远不用等读。
+            IntPtr readHandle = CreateFile(d.Path, GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+            if (readHandle == new IntPtr(-1)) readHandle = IntPtr.Zero;   // 打不开就退回共用句柄
+            hRead = readHandle;
+            OutLen = d.OutLen > 0 ? d.OutLen : 64;
+            InLen = d.InLen > 0 ? d.InLen : 64;
+            Path = d.Path;
+            VendorId = d.VendorId;
+            ProductId = d.ProductId;
+            UsagePage = d.UsagePage;
+            Usage = d.Usage;
+            Product = d.Product;
+            writeFails = 0;
+
+            running = true;
+            reader = new Thread(ReadLoop);
+            reader.IsBackground = true;
+            reader.Start();
+            return true;
         }
 
         public void Close()
         {
             running = false;
+            if (hRead != IntPtr.Zero && hRead != h)
+            {
+                try { CloseHandle(hRead); } catch { }
+            }
+            hRead = IntPtr.Zero;
             if (h != IntPtr.Zero)
             {
                 try { CloseHandle(h); } catch { }
@@ -501,11 +559,12 @@ namespace PixelBarHost
         void ReadLoop()
         {
             byte[] buf = new byte[Math.Max(InLen, 64)];
+            IntPtr rh = hRead != IntPtr.Zero ? hRead : h;
             while (running && h != IntPtr.Zero)
             {
                 int read = 0;
                 bool ok;
-                try { ok = ReadFile(h, buf, buf.Length, out read, IntPtr.Zero); }
+                try { ok = ReadFile(rh, buf, buf.Length, out read, IntPtr.Zero); }
                 catch { break; }
                 if (!ok)
                 {
@@ -560,21 +619,53 @@ namespace PixelBarHost
             return data;
         }
 
+        // 有些固件的输出报告带 1 字节 Report ID（OutputReportByteLength = 65），
+        // 直接把 64 字节帧写进去，首字节 0x2E 会被当成 Report ID 丢掉，设备一声不响。
+        // 这里按报告长度自动补前导 0。
         void WriteFrame(byte[] frame)
         {
             int len = OutLen > 0 ? OutLen : 64;
+            int off = len - frame.Length;
+            if (off < 0) off = 0;
+            if (off > 1) off = 1;
             var buf = new byte[len];
-            Array.Copy(frame, buf, Math.Min(frame.Length, len));
-            lock (ioLock)
+            Array.Copy(frame, 0, buf, off, Math.Min(frame.Length, len - off));
+            // 设备卡住时不要无限等：等 1.5 秒还不放锁就报「设备忙」，
+            // 让 HTTP 请求和界面立刻拿到结果，而不是一起挂死。
+            if (!Monitor.TryEnter(ioLock, 1500))
+                throw new IOException("设备忙：上一次写入还没返回（设备可能没响应，拔插一下 USB）");
+            try
             {
-                int written;
-                bool ok = WriteFile(h, buf, len, out written, IntPtr.Zero);
-                if (!ok || written != len)
+                int written = 0;
+                bool ok = false;
+                try
                 {
-                    if (!HidD_SetOutputReport(h, buf, len))
-                        throw new IOException("写入 HID 失败，错误码 " + Marshal.GetLastWin32Error());
+                    ok = WriteFile(h, buf, len, out written, IntPtr.Zero);
+                    if (!ok || written != len)
+                    {
+                        ok = HidD_SetOutputReport(h, buf, len);
+                        written = ok ? len : 0;
+                    }
                 }
+                catch { ok = false; }
+
+                if (ok)
+                {
+                    writeFails = 0;
+                    return;
+                }
+
+                writeFails++;
+                int err = Marshal.GetLastWin32Error();
+                if (writeFails >= 3)
+                {
+                    LastError = "写入设备连续失败（错误码 " + err + "），已断开重连";
+                    writeFails = 0;
+                    try { Close(); } catch { }
+                }
+                throw new IOException("写入 HID 失败，错误码 " + err + "（len=" + len + " off=" + off + "）");
             }
+            finally { Monitor.Exit(ioLock); }
         }
 
         byte[] WaitReply(byte expect, int timeoutMs)
@@ -618,7 +709,19 @@ namespace PixelBarHost
         // ---------- 业务动作 ----------
         public byte[] Handshake(int timeout)
         {
-            return Command(0x65, new byte[0], timeout, true);
+            // 刚打开的句柄偶尔吃掉第一帧，重试一次比直接判死可靠
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                try
+                {
+                    byte[] r = Command(0x65, new byte[0], Math.Max(400, timeout / (attempt + 1)), true);
+                    if (r != null) return r;
+                }
+                catch { }
+                if (!IsOpen) return null;
+                if (attempt == 0) Thread.Sleep(80);
+            }
+            return null;
         }
 
         public string DeviceName()
@@ -949,7 +1052,7 @@ namespace PixelBarHost
         static int tlMaxChars = 0;
         static string tlPrefix = "";
         static string tlIdle = "";
-        static byte tlSource = 0x0E;
+        static byte tlSource = 0x00;   // 0x00 = 自定义文字（兼容最好）；0x0E = 原生歌词，由 Cfg.ApplyToEngine 覆盖
         static int tlLastIndex = -2;
         static string tlLastPushed = "";
         static volatile bool tlRun = true;
@@ -1033,6 +1136,21 @@ namespace PixelBarHost
             lock (tlLock) { tlLastIndex = -2; tlLastPushed = "\u0000"; LogLines = true; }
         }
 
+        // 设备自报的字数上限当单行硬上限（超了固件可能整包丢掉）；
+        // 自己在设置里填了更小的值，就以更小的为准。双行拼接不套这个上限——
+        // 那是两行，强行按单行字数切会把两边都切残。
+        static int EfMaxChars()
+        {
+            int devMax = PixelBar.textMaxChars;
+            int cfg = tlMaxChars;
+            if (tlDual == 0 && devMax >= 4)
+            {
+                if (cfg > 0) return Math.Min(cfg, devMax);
+                return devMax;
+            }
+            return cfg;
+        }
+
         static void TimelineThread()
         {
             while (tlRun)
@@ -1043,21 +1161,33 @@ namespace PixelBarHost
                 {
                     lock (tlLock)
                     {
-                        if (tlStarts.Length == 0) continue;
                         long pos = CurrentPosMs();
-                        int idx = FindIndex(pos);
-                        if (idx == tlLastIndex) continue;
-                        tlLastIndex = idx;
-                        string line = idx >= 0 && idx < tlTexts.Length ? tlTexts[idx] : tlIdle;
+                        int idx = tlStarts.Length == 0 ? -1 : FindIndex(pos);
+                        string line;
+                        string second = "";
+                        if (tlStarts.Length == 0)
+                        {
+                            // 没歌词（纯音乐 / 取词失败）就把上一首的残影清掉，别让屏停在别人的歌词上
+                            line = tlIdle;
+                        }
+                        else
+                        {
+                            line = idx >= 0 && idx < tlTexts.Length ? tlTexts[idx] : tlIdle;
+                            second = PickSecond(idx);
+                        }
                         if (line == null) line = "";
-                        string second = PickSecond(idx);
-                        text = ComposeText(line, second, tlMaxChars);
-                        if (text == tlLastPushed) continue;
-                        tlLastPushed = text;
+                        string cand = ComposeText(line, second, EfMaxChars());
+                        if (idx == tlLastIndex && cand == tlLastPushed) continue;
+                        tlLastIndex = idx;
+                        tlLastPushed = cand;
+                        text = cand;
                     }
                     if (dev.IsOpen)
                     {
+                        int t0 = Environment.TickCount;
                         dev.SendText(tlSource, text, textPacketMax, 40);
+                        int ms = Environment.TickCount - t0;
+                        if (ms > 800) Log("推送慢：" + ms + "ms（" + text + "）");
                         if (LogLines) { Log("推送：" + text); LogLines = false; }
                     }
                 }
@@ -1286,7 +1416,8 @@ namespace PixelBarHost
             {
                 string msg;
                 if (!dev.Open(out msg)) throw new InvalidOperationException(msg);
-                dev.Handshake(1500);
+                // Open 内部已经握过手了，这里再握一次只会让接口多等 1.5 秒
+                ProbeTextLimits();
             }
         }
 

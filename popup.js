@@ -44,6 +44,11 @@ async function api(path, opts = {}, port = null) {
     } catch (e) {
       throw new Error("返回不是 JSON：" + text.slice(0, 80));
     }
+  } catch (e) {
+    if (e && (e.name === "AbortError" || /abort/i.test(String(e.message)))) {
+      throw new Error("本地程序 " + (opts.timeout || 2500) + " 毫秒没回应");
+    }
+    throw e;
   } finally {
     clearTimeout(timer);
   }
@@ -96,6 +101,9 @@ function hintFor(st) {
   }
   if (st.hint === "no-device") {
     return ["未检测到音箱。请检查以下三项：① USB 数据线已连接电脑（仅接电源不算）；② 已退出 EDIFIER TempoHub 及其它 PixelBar 歌词程序；③ 更换 USB 接口，避免使用 USB Hub。", "warn"];
+  }
+  if (st.hint === "unverified") {
+    return ["音箱通道能打开，但设备没有回应握手——几乎都是被别的程序占用（EDIFIER TempoHub、官方歌词组件、其它 PixelBar 歌词插件）。请全部退出后点「重连」。", "warn"];
   }
   if (st.hint === "no-lyrics") return ["接口已连接，但尚未收到歌词数据。请播放一首带歌词的歌曲。", "info"];
   if (st.hint === "idle") return ["接口处于静默状态：音乐已停止，或 MoeKoe 当前未在播放。", "info"];
@@ -244,10 +252,46 @@ function bind() {
     try {
       if (!(await findPort())) throw new Error("本地程序未运行");
       const text = $("test-text").value || "PixelBar OK";
-      const res = await api("/test", { method: "POST", body: { text } });
-      logLine(res.ok ? "已推送：" + text : "推送失败：" + (res.error || res.message));
+      const res = await api("/test", { method: "POST", body: { text }, timeout: 15000 });
+      if (res.ok) {
+        let m = "已推送：" + text + "（" + res.packets + " 包";
+        if (res.connectMs > 0) m += "，连设备花了 " + res.connectMs + "ms";
+        if (typeof res.sendMs === "number") m += "，写设备 " + res.sendMs + "ms";
+        m += "）";
+        if (res.readback) m += "；设备回读：" + String(res.readback).slice(0, 60);
+        logLine(m);
+        if (!res.verified) logLine("注意：设备没回应握手，屏幕大概率不会变——先关掉 TempoHub / 其它歌词程序再点重连");
+      } else {
+        logLine("推送失败：" + (res.error || res.message) + (res.errorDetail ? "（" + res.errorDetail + "）" : ""));
+      }
     } catch (e) {
       logLine("推送失败：" + e.message);
+    }
+  });
+
+  $("btn-copy").addEventListener("click", async () => {
+    try {
+      if (!(await findPort())) throw new Error("本地程序未运行");
+      const st = await api("/status", { timeout: 2000 });
+      let dg = null;
+      try { dg = await api("/diagnose", { timeout: 6000 }); } catch (e) { dg = { error: e.message }; }
+      const lines = ($("log").textContent || "").split("\n").filter(Boolean).slice(-25);
+      const dump = [
+        "[PixelBar 歌词 诊断] " + new Date().toISOString(),
+        "status: " + JSON.stringify(st),
+        "diagnose: " + JSON.stringify(dg),
+        "log:",
+        lines.join("\n")
+      ].join("\n");
+      try {
+        await navigator.clipboard.writeText(dump);
+        logLine("诊断信息已复制，直接粘给作者就行");
+      } catch (e) {
+        logLine("复制失败，请手动选中下面的日志：");
+        ($("log").textContent = dump);
+      }
+    } catch (e) {
+      logLine("诊断失败：" + e.message);
     }
   });
 
