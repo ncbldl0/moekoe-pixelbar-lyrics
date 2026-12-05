@@ -155,9 +155,6 @@ function fillForm(cfg) {
   $("color").value = rgbToHex(c);
   $("color-hex").value = rgbToHex(c);
   $("animation").value = String(cfg.animation == null ? -1 : cfg.animation);
-  $("dual").value = String(cfg.dual == null ? 0 : cfg.dual);
-  $("dualSep").value = cfg.dualSep == null ? "\n" : cfg.dualSep;
-  if (!$("dualSep").value) $("dualSep").value = "\n";
   $("offset").value = cfg.offsetMs || 0;
   $("maxChars").value = cfg.maxChars || 0;
   $("prefix").value = cfg.prefix || "";
@@ -172,8 +169,6 @@ function readForm() {
     enabled: $("enabled").checked,
     color: rgb,
     animation: parseInt($("animation").value, 10),
-    dual: parseInt($("dual").value, 10) || 0,
-    dualSep: $("dualSep").value,
     offsetMs: parseInt($("offset").value, 10) || 0,
     maxChars: parseInt($("maxChars").value, 10) || 0,
     prefix: $("prefix").value,
@@ -383,7 +378,7 @@ function bind() {
     }
   });
 
-  ["enabled", "color", "animation", "dual", "dualSep", "offset", "maxChars", "prefix", "idleText", "showTitle", "titleMs"].forEach((id) => {
+  ["enabled", "color", "animation", "offset", "maxChars", "prefix", "idleText", "showTitle", "titleMs"].forEach((id) => {
     const el = $(id);
     if (!el) return;
     el.addEventListener("change", () => {

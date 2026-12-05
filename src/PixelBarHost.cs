@@ -1042,9 +1042,6 @@ namespace PixelBarHost
         static readonly object tlLock = new object();
         static int[] tlStarts = new int[0];
         static string[] tlTexts = new string[0];
-        static string[] tlSecond = new string[0];   // 第二行（翻译 / 下一句），双行模式用
-        static int tlDual = 0;
-        static string tlDualSep = "\n";
         static long tlBaseMs = 0;
         static DateTime tlSyncWall = DateTime.UtcNow;
         static volatile bool tlPlaying = false;
@@ -1082,24 +1079,6 @@ namespace PixelBarHost
 
         static bool LogLines = true;
 
-        // 第二行：按当前模式挑翻译 / 下一句
-        static string PickSecond(int idx)
-        {
-            if (tlDual == 0 || idx < 0) return "";
-            string tr = idx < tlSecond.Length ? tlSecond[idx] : null;
-            if ((tlDual == 1 || tlDual == 3) && !string.IsNullOrEmpty(tr)) return tr;
-            if (tlDual == 2 || tlDual == 3)
-            {
-                int next = idx + 1;
-                if (next >= 0 && next < tlTexts.Length)
-                {
-                    string t = tlTexts[next];
-                    if (!string.IsNullOrEmpty(t)) return t;
-                }
-            }
-            return "";
-        }
-
         static string Clip(string s, int max)
         {
             if (s == null) return "";
@@ -1108,27 +1087,11 @@ namespace PixelBarHost
             return s;
         }
 
-        // 一行 / 两行拼成实际发出去的文本。设备只有一个文字槽，双行只能靠分隔符，
-        // 固件不认换行就会显示成方块 —— 所以默认单行，双行是显式打开的实验项。
-        static string ComposeText(string line, string second, int maxChars)
+        // 只有一行。屏幕上真的试过双行——设备只有一个文字槽，固件不认换行，
+        // 拼起来就是两句话连成一串，看着像一句话没截断。1.5.0 把这个功能撤了。
+        static string ComposeText(string line, int maxChars)
         {
-            string a = Clip(tlPrefix + (line == null ? "" : line), maxChars);
-            if (tlDual == 0) return a;
-            string b = Clip(second, maxChars);
-            if (b.Length == 0) return a;
-            if (a.Length == 0) return b;
-            string sep = tlDualSep;
-            if (string.IsNullOrEmpty(sep)) sep = "\n";
-            return a + sep + b;
-        }
-
-        internal static string NormalizeSep(string sep)
-        {
-            if (sep == null) return "\n";
-            if (sep == "\\n" || sep == "\\r\\n") return "\n";
-            if (sep.Length == 0) return "\n";
-            if (sep.Length > 8) sep = sep.Substring(0, 8);
-            return sep;
+            return Clip(tlPrefix + (line == null ? "" : line), maxChars);
         }
 
         static void ResetTimelineCursor()
@@ -1136,14 +1099,13 @@ namespace PixelBarHost
             lock (tlLock) { tlLastIndex = -2; tlLastPushed = "\u0000"; LogLines = true; }
         }
 
-        // 设备自报的字数上限当单行硬上限（超了固件可能整包丢掉）；
-        // 自己在设置里填了更小的值，就以更小的为准。双行拼接不套这个上限——
-        // 那是两行，强行按单行字数切会把两边都切残。
+        // 设备自报的字数上限当硬上限（超了固件可能整包丢掉）；
+        // 自己在设置里填了更小的值，就以更小的为准。
         static int EfMaxChars()
         {
             int devMax = PixelBar.textMaxChars;
             int cfg = tlMaxChars;
-            if (tlDual == 0 && devMax >= 4)
+            if (devMax >= 4)
             {
                 if (cfg > 0) return Math.Min(cfg, devMax);
                 return devMax;
@@ -1164,7 +1126,6 @@ namespace PixelBarHost
                         long pos = CurrentPosMs();
                         int idx = tlStarts.Length == 0 ? -1 : FindIndex(pos);
                         string line;
-                        string second = "";
                         if (tlStarts.Length == 0)
                         {
                             // 没歌词（纯音乐 / 取词失败）就把上一首的残影清掉，别让屏停在别人的歌词上
@@ -1173,10 +1134,9 @@ namespace PixelBarHost
                         else
                         {
                             line = idx >= 0 && idx < tlTexts.Length ? tlTexts[idx] : tlIdle;
-                            second = PickSecond(idx);
                         }
                         if (line == null) line = "";
-                        string cand = ComposeText(line, second, EfMaxChars());
+                        string cand = ComposeText(line, EfMaxChars());
                         if (idx == tlLastIndex && cand == tlLastPushed) continue;
                         tlLastIndex = idx;
                         tlLastPushed = cand;
@@ -1304,7 +1264,6 @@ namespace PixelBarHost
                     {
                         tlStarts = starts.ToArray();
                         tlTexts = texts.ToArray();
-                        tlSecond = new string[texts.Count];
                         tlBaseMs = Json.Int(p, "pos", 0);
                         tlOffsetMs = Json.Int(p, "offset", 0);
                         tlMaxChars = Json.Int(p, "maxChars", 0);

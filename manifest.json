@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PixelBar 歌词",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "把 MoeKoe Music 的歌词实时推送到漫步者花再 Halo PixelBar 像素屏，支持原文+翻译双行",
   "moekoe": true,
   "plugin_id": "moekoe-pixelbar-lyrics",

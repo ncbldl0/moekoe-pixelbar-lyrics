@@ -17,7 +17,7 @@ namespace PixelBarHost
 {
     internal static partial class Program
     {
-        public const string HostVersion = "1.4.1";
+        public const string HostVersion = "1.5.0";
 
         // 设备 E7 报的包长上限（payload 里第 3 字节），默认 50 字节，发文字时按它分片
         internal static volatile int textPacketMax = 50;
@@ -49,8 +49,6 @@ namespace PixelBarHost
             public static int Source = 0;            // 0 = 自定义文字 0x00（兼容最好）/ 1 = 原生歌词 0x0E
             public static int OffsetMs = 0;
             public static int MaxChars = 0;
-            public static int Dual = 0;              // 0 关 / 1 原文+翻译 / 2 当前+下一行 / 3 智能
-            public static string DualSep = "\n";     // 两行之间的分隔（\n 表示真换行）
             public static string Prefix = "";
             public static string IdleText = "";
             public static bool ShowTitle = true;
@@ -99,11 +97,6 @@ namespace PixelBarHost
                     Source = Clamp(Json.Int(d, "source", Source), 0, 1);
                     OffsetMs = Clamp(Json.Int(d, "offsetMs", Json.Int(d, "offset", OffsetMs)), -5000, 5000);
                     MaxChars = Clamp(Json.Int(d, "maxChars", MaxChars), 0, 60);
-                    Dual = Clamp(Json.Int(d, "dual", Json.Int(d, "dualMode", Dual)), 0, 3);
-                    string sepRaw = Json.Str(d, "dualSep", DualSep);
-                    if (sepRaw == null) sepRaw = "\n";
-                    if (sepRaw.Length > 8) sepRaw = sepRaw.Substring(0, 8);
-                    DualSep = sepRaw;
                     Prefix = Json.Str(d, "prefix", Prefix);
                     if (Prefix == null) Prefix = "";
                     IdleText = Json.Str(d, "idleText", IdleText);
@@ -141,8 +134,6 @@ namespace PixelBarHost
                     sb.Append(",\"source\":").Append(Source);
                     sb.Append(",\"offsetMs\":").Append(OffsetMs);
                     sb.Append(",\"maxChars\":").Append(MaxChars);
-                    sb.Append(",\"dual\":").Append(Dual);
-                    sb.Append(",\"dualSep\":").Append(Json.Esc(DualSep));
                     sb.Append(",\"prefix\":").Append(Json.Esc(Prefix));
                     sb.Append(",\"idleText\":").Append(Json.Esc(IdleText));
                     sb.Append(",\"showTitle\":").Append(ShowTitle ? "true" : "false");
@@ -169,8 +160,6 @@ namespace PixelBarHost
                 {
                     tlOffsetMs = OffsetMs;
                     tlMaxChars = MaxChars;
-                    tlDual = Dual;
-                    tlDualSep = NormalizeSep(DualSep);
                     tlPrefix = Prefix == null ? "" : Prefix;
                     tlIdle = IdleText == null ? "" : IdleText;
                     tlSource = (byte)(Source == 1 ? 0x0E : 0x00);
@@ -236,7 +225,6 @@ namespace PixelBarHost
         // 换歌时的歌名展示：先把真实时间轴挂起，等 titleMs 再上
         static volatile bool pendingApply = false;
         static List<KeyValuePair<int, string>> pendingList = new List<KeyValuePair<int, string>>();
-        static string[] pendingTrans = new string[0];
         static long pendingPos = 0;
         static long pendingTick = 0;
         static bool pendingPlaying = false;
@@ -733,15 +721,12 @@ namespace PixelBarHost
                 songName = name;
                 songArtist = artist;
                 var list = ParseLyrics(krc);
-                var trans = ParseTranslation(krc, list);
-                Log("换歌：" + name + " / " + artist + "，歌词 " + list.Count + " 行" +
-                    (Cfg.Dual != 0 ? "，翻译 " + CountFilled(trans) + " 行，模式 " + Cfg.Dual : ""));
+                Log("换歌：" + name + " / " + artist + "，歌词 " + list.Count + " 行");
                 if (Cfg.Enabled)
                 {
                     if (Cfg.ShowTitle && name.Length > 0 && list.Count > 0)
                     {
                         pendingList = list;
-                        pendingTrans = trans;
                         pendingPos = pos;
                         pendingTick = Tick();
                         pendingPlaying = true;
@@ -751,7 +736,7 @@ namespace PixelBarHost
                     else
                     {
                         pendingApply = false;
-                        ApplyTimeline(list, trans, pos, true);
+                        ApplyTimeline(list, pos, true);
                     }
                 }
                 return;
@@ -778,7 +763,7 @@ namespace PixelBarHost
             if (MsSince(pendingTick) < Cfg.TitleMs) return;
             pendingApply = false;
             long pos = pendingPos + MsSince(pendingTick);
-            ApplyTimeline(pendingList, pendingTrans, pos, pendingPlaying);
+            ApplyTimeline(pendingList, pos, pendingPlaying);
         }
 
         static void Watchdog()
@@ -811,11 +796,6 @@ namespace PixelBarHost
 
         static void ApplyTimeline(List<KeyValuePair<int, string>> list, long posMs, bool playing)
         {
-            ApplyTimeline(list, null, posMs, playing);
-        }
-
-        static void ApplyTimeline(List<KeyValuePair<int, string>> list, string[] trans, long posMs, bool playing)
-        {
             if (list == null) list = new List<KeyValuePair<int, string>>();
             int[] starts = new int[list.Count];
             string[] texts = new string[list.Count];
@@ -824,16 +804,10 @@ namespace PixelBarHost
                 starts[i] = list[i].Key;
                 texts[i] = list[i].Value;
             }
-            string[] seconds = new string[texts.Length];
-            if (trans != null)
-            {
-                for (int i = 0; i < seconds.Length; i++) seconds[i] = i < trans.Length ? (trans[i] == null ? "" : trans[i]) : "";
-            }
             lock (tlLock)
             {
                 tlStarts = starts;
                 tlTexts = texts;
-                tlSecond = seconds;
                 tlBaseMs = posMs < 0 ? 0 : posMs;
                 tlSyncWall = DateTime.UtcNow;
                 tlPlaying = playing;
@@ -893,117 +867,6 @@ namespace PixelBarHost
             return list;
         }
 
-        // ===================== 翻译行（KRC 的 [language:base64]） =====================
-        static readonly Regex RxLang = new Regex(@"\[language:([A-Za-z0-9+/=]+)\]");
-
-        static object FindLyricContent(object node, int wantType)
-        {
-            if (node == null) return null;
-            var d = node as Dictionary<string, object>;
-            if (d != null)
-            {
-                object lc;
-                if (d.TryGetValue("lyricContent", out lc) && lc != null)
-                {
-                    int t = Json.Int(d, "type", -1);
-                    if (wantType < 0 || t == wantType) return lc;
-                }
-                foreach (var kv in d)
-                {
-                    object hit = FindLyricContent(kv.Value, wantType);
-                    if (hit != null) return hit;
-                }
-                return null;
-            }
-            var list = node as List<object>;
-            if (list != null)
-            {
-                foreach (var e in list)
-                {
-                    object hit = FindLyricContent(e, wantType);
-                    if (hit != null) return hit;
-                }
-            }
-            return null;
-        }
-
-        static void FlattenStrings(object node, List<string> outp)
-        {
-            if (node == null) return;
-            if (node is string) { outp.Add((string)node); return; }
-            var list = node as List<object>;
-            if (list != null)
-            {
-                foreach (var e in list) FlattenStrings(e, outp);
-                return;
-            }
-            var d = node as Dictionary<string, object>;
-            if (d != null) foreach (var kv in d) FlattenStrings(kv.Value, outp);
-        }
-
-        static string CleanTrans(string s)
-        {
-            if (s == null) return "";
-            s = RxTag.Replace(s, "");
-            return s.Trim();
-        }
-
-        static int CountFilled(string[] a)
-        {
-            if (a == null) return 0;
-            int c = 0;
-            foreach (var s in a) if (!string.IsNullOrEmpty(s)) c++;
-            return c;
-        }
-
-        // 返回与歌词行等长的翻译数组，没有的填空串
-        static string[] ParseTranslation(string krc, List<KeyValuePair<int, string>> lines)
-        {
-            int n = lines == null ? 0 : lines.Count;
-            if (n == 0) return new string[0];
-            var trans = new string[n];
-            try
-            {
-                Match m = RxLang.Match(krc == null ? "" : krc);
-                if (!m.Success) return trans;
-                string b64 = m.Groups[1].Value;
-                int pad = b64.Length % 4;
-                if (pad != 0) b64 += new string('=', 4 - pad);
-                byte[] raw = Convert.FromBase64String(b64);
-                string json = Encoding.UTF8.GetString(raw);
-                object root = Json.Parse(json);
-                object lc = FindLyricContent(root, 1);
-                if (lc == null) lc = FindLyricContent(root, -1);
-                if (lc == null) return trans;
-
-                var flat = new List<string>();
-                FlattenStrings(lc, flat);
-                if (flat.Count == 0) return trans;
-
-                if (flat.Count == n * 2)
-                {
-                    for (int i = 0; i < n; i++) trans[i] = CleanTrans(flat[i * 2 + 1]);
-                }
-                else if (flat.Count == n)
-                {
-                    for (int i = 0; i < n; i++) trans[i] = CleanTrans(flat[i]);
-                }
-                else
-                {
-                    int k = 0;
-                    for (int i = 0; i < n && k < flat.Count; i++, k++) trans[i] = CleanTrans(flat[k]);
-                }
-
-                // 翻译和原文一样就当没有，免得双行重复两遍
-                for (int i = 0; i < n; i++)
-                {
-                    if (string.IsNullOrEmpty(trans[i])) continue;
-                    if (string.Equals(trans[i], lines[i].Value, StringComparison.Ordinal)) trans[i] = "";
-                }
-            }
-            catch (Exception ex) { Log("翻译解析失败：" + ex.Message); }
-            return trans;
-        }
 
 
         // ===================== 设备看守 =====================
